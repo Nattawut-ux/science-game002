@@ -1,0 +1,1058 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Plant AR Lab: ความลับการเติบโตของพืช</title>
+
+    <!-- External Libraries (Tailwind CSS, MediaPipe, Canvas Confetti, FontAwesome) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.5.1/dist/confetti.browser.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        emerald: { 400: '#34d399', 500: '#10b981', 600: '#059669', 900: '#064e3b' },
+                        cyan: { 400: '#22d3ee', 500: '#06b6d4' },
+                        gold: { 400: '#fbbf24', 500: '#f59e0b' }
+                    },
+                    fontFamily: { sans: ['Inter', 'Sarabun', 'sans-serif'] }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Sarabun:wght@400;600;700&display=swap');
+        
+        body { font-family: 'Sarabun', sans-serif; overflow: hidden; background-color: #050b14; touch-action: none; user-select: none; }
+        
+        /* Mirror Correction for Web Cam & Canvas */
+        .mirror { transform: scaleX(-1); }
+        
+        /* Glassmorphism Styles */
+        .glass {
+            background: rgba(15, 23, 42, 0.65);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+        .glass-panel { background: rgba(5, 11, 20, 0.85); backdrop-filter: blur(16px); }
+        
+        /* Interactive Drag Elements */
+        .draggable { cursor: grab; user-select: none; transition: transform 0.15s ease, box-shadow 0.15s ease; touch-action: none; }
+        .draggable:active { cursor: grabbing; transform: scale(1.1); }
+        .is-dragging { opacity: 0.9; z-index: 50; transform: scale(1.15) !important; pointer-events: none; }
+        
+        /* Animations */
+        @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+        .animate-float { animation: float 3s ease-in-out infinite; }
+        
+        @keyframes pulse-glow { 0%, 100% { box-shadow: 0 0 15px rgba(52, 211, 153, 0.4); } 50% { box-shadow: 0 0 30px rgba(52, 211, 153, 0.8); } }
+        .target-zone { animation: pulse-glow 2s infinite; transition: all 0.25s; }
+        .target-hover { background: rgba(52, 211, 153, 0.35) !important; border-color: #34d399 !important; transform: scale(1.05); }
+
+        /* Plant Evolution Effects */
+        .plant-base { transition: all 0.6s ease-in-out; filter: drop-shadow(0 8px 16px rgba(0,0,0,0.5)); display: inline-block; }
+        .plant-wilted { filter: grayscale(70%) sepia(50%) hue-rotate(-50deg) drop-shadow(0 4px 6px rgba(0,0,0,0.5)); transform: scaleY(0.75) rotate(12deg); transform-origin: bottom center; }
+        .plant-yellow { filter: sepia(90%) hue-rotate(-20deg) saturate(180%) drop-shadow(0 4px 6px rgba(0,0,0,0.5)); transform: scaleY(0.85); transform-origin: bottom center; }
+        .plant-stunted { filter: saturate(60%) contrast(110%); transform: scale(0.7); transform-origin: bottom center; }
+        .plant-healthy { transform: scale(1.1); transform-origin: bottom center; }
+        
+        /* AR Cursor Pointer */
+        #ar-cursor {
+            position: absolute; width: 28px; height: 28px; border-radius: 50%;
+            background: radial-gradient(circle, #34d399 0%, transparent 70%);
+            border: 2px solid #ffffff; pointer-events: none; z-index: 100;
+            transform: translate(-50%, -50%); display: none; transition: width 0.1s, height 0.1s;
+            box-shadow: 0 0 12px #34d399;
+        }
+        #ar-cursor.pinching { width: 18px; height: 18px; background: #fbbf24; border-color: #f59e0b; box-shadow: 0 0 20px #fbbf24; }
+    </style>
+</head>
+<body class="relative w-screen h-screen text-white select-none overflow-hidden">
+
+    <!-- AR Background Camera Feed -->
+    <div class="absolute inset-0 z-0">
+        <video id="webcam" class="w-full h-full object-cover mirror" autoplay playsinline muted></video>
+        <canvas id="output_canvas" class="absolute top-0 left-0 w-full h-full object-cover mirror"></canvas>
+    </div>
+
+    <!-- AR Cursor Pointer -->
+    <div id="ar-cursor"></div>
+
+    <!-- UI Overlay Layer -->
+    <div class="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 md:p-6">
+        
+        <!-- HUD: Top Bar -->
+        <header id="hud" class="hidden flex justify-between items-start w-full pointer-events-auto">
+            <div class="glass rounded-2xl p-3 flex flex-col gap-1 min-w-[170px] border-emerald-500/30">
+                <div class="text-xs text-cyan-400 font-extrabold uppercase tracking-wider flex items-center gap-1.5">
+                    <i class="fas fa-seedling"></i> Plant AR Lab
+                </div>
+                <div class="text-xl font-black">ด่าน: <span id="level-display" class="text-emerald-400">1</span> / 5</div>
+                <div class="text-sm font-semibold">คะแนน: <span id="score-display" class="text-gold-400 font-extrabold">0</span></div>
+            </div>
+            
+            <div class="flex gap-3">
+                <!-- Music Toggle Button -->
+                <button id="btn-music" onclick="toggleBGM()" class="glass rounded-full w-12 h-12 flex items-center justify-center hover:bg-white/20 transition active:scale-95 text-cyan-400 shadow-lg">
+                    <i class="fas fa-music text-xl"></i>
+                </button>
+                <!-- Hint Button -->
+                <button onclick="showHint()" class="glass rounded-full w-12 h-12 flex items-center justify-center hover:bg-white/20 transition active:scale-95 text-gold-400 shadow-lg">
+                    <i class="fas fa-lightbulb text-xl"></i>
+                </button>
+                <!-- Timer Display -->
+                <div id="timer-container" class="hidden glass rounded-2xl px-4 py-2 flex items-center gap-2 text-rose-400 font-extrabold text-xl shadow-lg border-rose-500/30">
+                    <i class="fas fa-clock"></i> <span id="timer-display">30</span>s
+                </div>
+            </div>
+        </header>
+
+        <!-- FPS Counter -->
+        <div id="fps" class="absolute bottom-4 left-4 glass px-3 py-1 rounded-lg text-xs text-gray-300 pointer-events-auto border-white/10">
+            FPS: <span id="fps-val">0</span>
+        </div>
+    </div>
+
+    <!-- Screen 1: Start Screen -->
+    <div id="screen-start" class="absolute inset-0 z-50 flex items-center justify-center glass-panel p-4 pointer-events-auto transition-opacity duration-500">
+        <div class="glass rounded-3xl p-6 md:p-8 max-w-lg w-full text-center flex flex-col items-center gap-5 shadow-2xl border-emerald-500/30">
+            <div class="text-6xl animate-float drop-shadow-lg">🌱</div>
+            <h1 class="text-3xl md:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400">
+                Plant AR Lab
+            </h1>
+            <p class="text-base md:text-lg text-gray-200 font-semibold">ห้องแล็บ AR: ความลับการเติบโตของพืช</p>
+            
+            <div class="bg-black/50 rounded-2xl p-4 w-full text-left text-xs md:text-sm text-gray-300 space-y-2.5 border border-white/10">
+                <p><i class="fas fa-bullseye text-emerald-400 w-5"></i> <b>ภารกิจ:</b> สังเคราะห์แสง ปลูกพืช และวิเคราะห์หลักฐานเชิงประจักษ์ 5 ด่าน</p>
+                <p><i class="fas fa-hand-pointer text-cyan-400 w-5"></i> <b>วิธีเล่น (AR):</b> โชว์มือหน้ากล้อง ใช้นิ้วชี้และนิ้วโป้งหนีบ (Pinch) เพื่อจับ-ลากสิ่งของ</p>
+                <p><i class="fas fa-mouse text-gold-400 w-5"></i> <b>วิธีเล่นสำรอง:</b> สามารถใช้เมาส์คลิกลาก หรือใช้นิ้วลากสัมผัสหน้าจอได้ทันที!</p>
+            </div>
+            
+            <button id="btn-start" class="mt-2 px-8 py-4 bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full text-lg md:text-xl font-bold hover:scale-105 active:scale-95 transition-transform shadow-[0_0_25px_rgba(52,211,153,0.6)] cursor-pointer">
+                <i class="fas fa-flask mr-2"></i> เข้าสู่ห้องทดลอง
+            </button>
+            <p id="cam-status" class="text-xs text-cyan-300 font-medium">กำลังเตรียมกล้องและระบบจับมือ AR...</p>
+        </div>
+    </div>
+
+    <!-- Screen 2: Game Interactive Area -->
+    <div id="game-area" class="absolute inset-0 z-20 pointer-events-auto flex items-center justify-center hidden">
+        <!-- Level content will be injected dynamically via JS -->
+    </div>
+
+    <!-- Screen 3: Knowledge Recap Modal (Shown after completing each level) -->
+    <div id="screen-recap" class="absolute inset-0 z-50 flex items-center justify-center glass-panel p-4 pointer-events-auto hidden opacity-0 transition-opacity duration-500">
+        <div class="glass rounded-3xl p-6 md:p-8 max-w-xl w-full text-center flex flex-col items-center gap-4 border-emerald-400/50 shadow-[0_0_40px_rgba(52,211,153,0.3)]">
+            <div class="text-5xl">🎉</div>
+            <h2 id="recap-title" class="text-2xl md:text-3xl font-extrabold text-emerald-400">ผ่านด่านการทดลอง!</h2>
+            
+            <div id="recap-stars" class="flex gap-2 text-2xl my-1"></div>
+
+            <!-- Empirical Knowledge Box -->
+            <div class="w-full bg-emerald-950/80 border border-emerald-500/50 rounded-2xl p-5 text-left space-y-2.5">
+                <h3 class="text-base md:text-lg font-bold text-emerald-300 flex items-center gap-2">
+                    <i class="fas fa-lightbulb text-gold-400"></i> สรุปความรู้ทางวิทยาศาสตร์ (Scientific Recap)
+                </h3>
+                <p id="recap-text" class="text-gray-200 text-xs md:text-sm leading-relaxed">
+                    <!-- Knowledge content injected via JS -->
+                </p>
+            </div>
+
+            <button id="btn-next-level" onclick="nextLevelFromRecap()" class="mt-3 px-8 py-3.5 bg-gradient-to-r from-cyan-500 to-emerald-500 rounded-full font-extrabold text-lg hover:scale-105 active:scale-95 transition shadow-[0_0_20px_rgba(34,211,238,0.5)] cursor-pointer">
+                ไปด่านถัดไป <i class="fas fa-arrow-right ml-2"></i>
+            </button>
+        </div>
+    </div>
+
+    <!-- Screen 4: Victory Screen -->
+    <div id="screen-victory" class="absolute inset-0 z-50 flex items-center justify-center glass-panel p-4 pointer-events-auto hidden opacity-0 transition-opacity duration-700">
+        <div class="glass rounded-3xl p-8 max-w-lg w-full text-center flex flex-col items-center gap-4 border-gold-400 shadow-[0_0_50px_rgba(251,191,36,0.3)]">
+            <h2 class="text-4xl md:text-5xl font-black text-gold-400">🎉 Victory!</h2>
+            <h3 class="text-xl md:text-2xl text-white font-bold">🏆 สำเร็จการทดลองพืชระดับสูง</h3>
+            
+            <div class="flex gap-2 my-2" id="stars-container"></div>
+            
+            <div class="w-full bg-black/60 rounded-2xl p-4 flex justify-around text-lg border border-white/10">
+                <div>
+                    <div class="text-gray-400 text-xs font-semibold">คะแนนรวมทั้งหมด</div>
+                    <div class="font-black text-emerald-400 text-3xl" id="final-score">0</div>
+                </div>
+                <div>
+                    <div class="text-gray-400 text-xs font-semibold">คอมโบสูงสุด</div>
+                    <div class="font-black text-cyan-400 text-3xl" id="final-combo">x1</div>
+                </div>
+            </div>
+
+            <div class="bg-emerald-950/80 border border-emerald-500/50 rounded-2xl p-4 text-xs md:text-sm text-left leading-relaxed">
+                <h4 class="font-bold text-emerald-300 mb-1 flex items-center gap-2">
+                    <i class="fas fa-graduation-cap text-gold-400"></i> สรุปความรู้รวบยอด (Core Takeaway)
+                </h4>
+                <p class="text-gray-200">
+                    พืชเป็นผู้ผลิตหลักที่สำคัญของโลก สังเคราะห์ด้วยแสงโดยใช้น้ำ คาร์บอนไดออกไซด์ และแสงแดด ได้ผลผลิตเป็นน้ำตาลและแก๊สออกซิเจน การเรียนรู้หลักฐานเชิงประจักษ์ช่วยให้เรารู้จักดูแลพืชได้อย่างถูกต้อง!
+                </p>
+            </div>
+
+            <button onclick="location.reload()" class="mt-3 px-8 py-3 bg-white/20 hover:bg-white/30 border border-white/40 rounded-full font-bold text-lg transition active:scale-95 cursor-pointer">
+                <i class="fas fa-redo mr-2"></i> ทดลองใหม่อีกครั้ง
+            </button>
+        </div>
+    </div>
+
+    <!-- Custom Toast Alert Popup -->
+    <div id="modal-msg" class="absolute top-20 left-1/2 transform -translate-x-1/2 z-[60] glass px-6 py-3 rounded-full text-sm md:text-base font-bold flex items-center gap-3 transition-all duration-300 opacity-0 pointer-events-none translate-y-[-20px] shadow-xl border-cyan-400/50">
+        <i id="modal-icon" class="fas fa-info-circle text-cyan-400 text-xl"></i>
+        <span id="modal-text">Message</span>
+    </div>
+
+<script>
+    // --- Global Game State & Enums ---
+    const GAME_STATE = { START: 'START', PLAYING: 'PLAYING', RECAP: 'RECAP', VICTORY: 'VICTORY' };
+    let currentState = GAME_STATE.START;
+    let currentLevelIdx = 0;
+    let score = 0;
+    let currentCombo = 1;
+    let maxCombo = 1;
+    let timerInterval = null;
+    let levelTimeLeft = 0;
+
+    // --- DOM UI References ---
+    const ui = {
+        screenStart: document.getElementById('screen-start'),
+        screenRecap: document.getElementById('screen-recap'),
+        screenVictory: document.getElementById('screen-victory'),
+        hud: document.getElementById('hud'),
+        gameArea: document.getElementById('game-area'),
+        btnStart: document.getElementById('btn-start'),
+        scoreDisplay: document.getElementById('score-display'),
+        levelDisplay: document.getElementById('level-display'),
+        timerContainer: document.getElementById('timer-container'),
+        timerDisplay: document.getElementById('timer-display'),
+        camStatus: document.getElementById('cam-status'),
+        modal: document.getElementById('modal-msg'),
+        modalText: document.getElementById('modal-text'),
+        modalIcon: document.getElementById('modal-icon'),
+        cursor: document.getElementById('ar-cursor'),
+        recapTitle: document.getElementById('recap-title'),
+        recapText: document.getElementById('recap-text'),
+        recapStars: document.getElementById('recap-stars')
+    };
+
+    // --- Cute Kawaii SVG Plant Visual Renderer ---
+    function getCutePlantSVG(stage = 'sprout', expression = 'happy') {
+        let eyes = '<circle cx="50" cy="72" r="3.5" fill="#1e293b"/><circle cx="70" cy="72" r="3.5" fill="#1e293b"/><circle cx="51.5" cy="70.5" r="1.2" fill="#fff"/><circle cx="71.5" cy="70.5" r="1.2" fill="#fff"/>';
+        let mouth = '<path d="M 57 77 Q 60 81 63 77" stroke="#1e293b" stroke-width="2" fill="none" stroke-linecap="round"/>';
+        let cheeks = '<ellipse cx="45" cy="75" rx="3" ry="1.8" fill="#f43f5e" opacity="0.6"/><ellipse cx="75" cy="75" rx="3" ry="1.8" fill="#f43f5e" opacity="0.6"/>';
+
+        if (expression === 'wilted' || expression === 'sad') {
+            eyes = '<path d="M 46 74 L 54 70 M 66 70 L 74 74" stroke="#475569" stroke-width="2.5" stroke-linecap="round"/>';
+            mouth = '<path d="M 57 80 Q 60 76 63 80" stroke="#475569" stroke-width="2" fill="none" stroke-linecap="round"/>';
+            cheeks = '';
+        } else if (expression === 'excited') {
+            eyes = '<circle cx="50" cy="70" r="4" fill="#1e293b"/><circle cx="70" cy="70" r="4" fill="#1e293b"/><circle cx="52" cy="68" r="1.5" fill="#fff"/><circle cx="72" cy="68" r="1.5" fill="#fff"/>';
+            mouth = '<path d="M 55 75 Q 60 84 65 75 Z" fill="#f43f5e"/>';
+        }
+
+        let plantTop = '';
+        if (stage === 'sprout') {
+            plantTop = `
+                <path d="M 60 65 Q 58 45 60 30" stroke="#34d399" stroke-width="5" stroke-linecap="round" fill="none"/>
+                <path d="M 59 40 Q 30 30 40 18 Q 58 22 59 40 Z" fill="#10b981" stroke="#059669" stroke-width="1.5"/>
+                <path d="M 60 35 Q 90 25 80 13 Q 62 17 60 35 Z" fill="#34d399" stroke="#059669" stroke-width="1.5"/>
+            `;
+        } else if (stage === 'growing') {
+            plantTop = `
+                <path d="M 60 65 Q 62 40 60 15" stroke="#10b981" stroke-width="6" stroke-linecap="round" fill="none"/>
+                <path d="M 60 50 Q 25 45 35 28 Q 58 35 60 50 Z" fill="#059669"/>
+                <path d="M 60 45 Q 95 40 85 23 Q 62 30 60 45 Z" fill="#10b981"/>
+                <path d="M 60 25 Q 35 15 45 5 Q 58 12 60 25 Z" fill="#34d399"/>
+            `;
+        } else if (stage === 'bloom') {
+            plantTop = `
+                <path d="M 60 65 Q 56 35 60 12" stroke="#059669" stroke-width="7" stroke-linecap="round" fill="none"/>
+                <path d="M 60 48 Q 20 40 32 20 Q 58 30 60 48 Z" fill="#059669"/>
+                <path d="M 60 42 Q 100 35 88 15 Q 62 25 60 42 Z" fill="#10b981"/>
+                <path d="M 60 25 Q 30 15 42 -2 Q 58 8 60 25 Z" fill="#34d399"/>
+                <g transform="translate(60, -8)">
+                    <circle cx="0" cy="0" r="12" fill="#fbbf24"/>
+                    <circle cx="-10" cy="0" r="7" fill="#f43f5e"/>
+                    <circle cx="10" cy="0" r="7" fill="#f43f5e"/>
+                    <circle cx="0" cy="-10" r="7" fill="#f43f5e"/>
+                    <circle cx="0" cy="10" r="7" fill="#f43f5e"/>
+                    <circle cx="0" cy="0" r="5" fill="#fef08a"/>
+                </g>
+            `;
+        }
+
+        return `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" class="w-32 h-32 md:w-40 md:h-40 drop-shadow-2xl">
+            <path d="M 30 62 L 90 62 L 82 108 C 82 112, 78 115, 72 115 L 48 115 C 42 115, 38 112, 38 108 Z" fill="#ea580c" stroke="#9a3412" stroke-width="2"/>
+            <path d="M 25 54 L 95 54 C 98 54, 100 56, 100 59 L 100 63 C 100 66, 98 68, 95 68 L 25 68 C 22 68, 20 66, 20 63 L 20 59 C 20 56, 22 54, 25 54 Z" fill="#f97316" stroke="#c2410c" stroke-width="2"/>
+            <ellipse cx="60" cy="57" rx="32" ry="6" fill="#451a03"/>
+            ${plantTop}
+            ${eyes}
+            ${cheeks}
+            ${mouth}
+        </svg>
+        `;
+    }
+
+    // --- Web Audio Synthesizer Engine ---
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    let audioCtx = null;
+    let bgmInterval = null;
+    let isBGMPlaying = false;
+
+    function getAudioContext() {
+        if (!audioCtx) {
+            audioCtx = new AudioContext();
+        }
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+        return audioCtx;
+    }
+
+    function startBGM() {
+        if (bgmInterval) return;
+        const ctx = getAudioContext();
+        isBGMPlaying = true;
+        
+        const btn = document.getElementById('btn-music');
+        if (btn) btn.innerHTML = '<i class="fas fa-music text-xl text-cyan-400 animate-pulse"></i>';
+        
+        const chords = [
+            [261.63, 329.63, 392.00, 493.88], // Cmaj7
+            [349.23, 440.00, 523.25, 659.25], // Fmaj7
+            [220.00, 261.63, 329.63, 392.00], // Am7
+            [293.66, 369.99, 440.00, 587.33]  // G6
+        ];
+        let chordIdx = 0;
+
+        bgmInterval = setInterval(() => {
+            if (!isBGMPlaying) return;
+            const now = ctx.currentTime;
+            const currentChord = chords[chordIdx];
+            chordIdx = (chordIdx + 1) % chords.length;
+
+            currentChord.forEach(freq => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, now);
+
+                gain.gain.setValueAtTime(0.01, now);
+                gain.gain.linearRampToValueAtTime(0.12, now + 1.0);
+                gain.gain.linearRampToValueAtTime(0.01, now + 3.2);
+
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now);
+                osc.stop(now + 3.5);
+            });
+        }, 3200);
+    }
+
+    function stopBGM() {
+        if (bgmInterval) { clearInterval(bgmInterval); bgmInterval = null; }
+        isBGMPlaying = false;
+        const btn = document.getElementById('btn-music');
+        if (btn) btn.innerHTML = '<i class="fas fa-volume-mute text-xl text-gray-500"></i>';
+    }
+
+    window.toggleBGM = function() {
+        if (isBGMPlaying) stopBGM();
+        else startBGM();
+    }
+
+    function playSound(type) {
+        try {
+            const ctx = getAudioContext();
+            const now = ctx.currentTime;
+
+            if (type === 'grab') {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(320, now);
+                osc.frequency.exponentialRampToValueAtTime(600, now + 0.1);
+                gain.gain.setValueAtTime(0.25, now);
+                gain.gain.linearRampToValueAtTime(0.01, now + 0.1);
+                osc.connect(gain); gain.connect(ctx.destination);
+                osc.start(now); osc.stop(now + 0.1);
+
+            } else if (type === 'drop' || type === 'success') {
+                const freqs = [523.25, 659.25, 783.99];
+                freqs.forEach((freq, idx) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+                    gain.gain.setValueAtTime(0.3, now + idx * 0.08);
+                    gain.gain.linearRampToValueAtTime(0.01, now + idx * 0.08 + 0.2);
+                    osc.connect(gain); gain.connect(ctx.destination);
+                    osc.start(now + idx * 0.08); osc.stop(now + idx * 0.08 + 0.2);
+                });
+
+            } else if (type === 'error') {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(200, now);
+                osc.frequency.linearRampToValueAtTime(120, now + 0.2);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.linearRampToValueAtTime(0.01, now + 0.2);
+                osc.connect(gain); gain.connect(ctx.destination);
+                osc.start(now); osc.stop(now + 0.2);
+
+            } else if (type === 'win') {
+                const chord = [523.25, 659.25, 783.99, 1046.50];
+                chord.forEach((freq, idx) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.value = freq;
+                    gain.gain.setValueAtTime(0.3, now + idx * 0.1);
+                    gain.gain.linearRampToValueAtTime(0.01, now + idx * 0.1 + 0.5);
+                    osc.connect(gain); gain.connect(ctx.destination);
+                    osc.start(now + idx * 0.1); osc.stop(now + idx * 0.1 + 0.5);
+                });
+            }
+        } catch(e) { console.log('Audio error', e); }
+    }
+
+    function showMessage(msg, type = 'info') {
+        ui.modalText.innerText = msg;
+        ui.modalIcon.className = type === 'success' ? 'fas fa-check-circle text-emerald-400 text-xl' : 
+                                 type === 'error' ? 'fas fa-times-circle text-rose-400 text-xl' : 
+                                 'fas fa-info-circle text-cyan-400 text-xl';
+        ui.modal.style.opacity = '1';
+        ui.modal.style.transform = 'translate(-50%, 0)';
+        setTimeout(() => {
+            ui.modal.style.opacity = '0';
+            ui.modal.style.transform = 'translate(-50%, -20px)';
+        }, 2600);
+    }
+
+    function updateScore(points) {
+        score += Math.round(points * currentCombo);
+        ui.scoreDisplay.innerText = score;
+    }
+
+    // --- Interaction Controller (AR + Mouse/Touch Fallback) ---
+    const pointer = { x: window.innerWidth/2, y: window.innerHeight/2, isPinching: false };
+    const smoothedPointer = { x: window.innerWidth/2, y: window.innerHeight/2 };
+    let draggedElement = null;
+    let draggables = [];
+    let dropzones = [];
+
+    function getDistance(x1, y1, x2, y2) {
+        return Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2);
+    }
+
+    function checkCollision(px, py, element) {
+        if (!element) return false;
+        const rect = element.getBoundingClientRect();
+        const padding = 35;
+        return (px >= rect.left - padding && px <= rect.right + padding && py >= rect.top - padding && py <= rect.bottom + padding);
+    }
+
+    function handlePointerAction() {
+        if (currentState !== GAME_STATE.PLAYING) return;
+
+        smoothedPointer.x += (pointer.x - smoothedPointer.x) * 0.3;
+        smoothedPointer.y += (pointer.y - smoothedPointer.y) * 0.3;
+
+        ui.cursor.style.left = `${smoothedPointer.x}px`;
+        ui.cursor.style.top = `${smoothedPointer.y}px`;
+        ui.cursor.style.display = 'block';
+
+        if (pointer.isPinching) {
+            ui.cursor.classList.add('pinching');
+            
+            if (!draggedElement) {
+                for (let el of draggables) {
+                    if (checkCollision(smoothedPointer.x, smoothedPointer.y, el) && !el.dataset.locked) {
+                        draggedElement = el;
+                        el.classList.add('is-dragging');
+                        playSound('grab');
+                        break;
+                    }
+                }
+            } else {
+                draggedElement.style.position = 'fixed';
+                draggedElement.style.left = `${smoothedPointer.x - draggedElement.offsetWidth/2}px`;
+                draggedElement.style.top = `${smoothedPointer.y - draggedElement.offsetHeight/2}px`;
+                
+                dropzones.forEach(zone => {
+                    if (checkCollision(smoothedPointer.x, smoothedPointer.y, zone) && 
+                       (zone.dataset.accept === draggedElement.dataset.type || zone.dataset.accept === 'any')) {
+                        zone.classList.add('target-hover');
+                    } else {
+                        zone.classList.remove('target-hover');
+                    }
+                });
+            }
+        } else {
+            ui.cursor.classList.remove('pinching');
+            
+            if (draggedElement) {
+                let bestZone = null;
+                let minDistance = Infinity;
+
+                for (let zone of dropzones) {
+                    zone.classList.remove('target-hover');
+                    if (checkCollision(smoothedPointer.x, smoothedPointer.y, zone)) {
+                        const rect = zone.getBoundingClientRect();
+                        const dist = getDistance(smoothedPointer.x, smoothedPointer.y, rect.left + rect.width/2, rect.top + rect.height/2);
+                        if (dist < minDistance) {
+                            minDistance = dist;
+                            bestZone = zone;
+                        }
+                    }
+                }
+                
+                if (bestZone) {
+                    handleDropEvent(draggedElement, bestZone);
+                } else {
+                    draggedElement.style.position = 'relative';
+                    draggedElement.style.left = '0';
+                    draggedElement.style.top = '0';
+                    playSound('error');
+                }
+                
+                draggedElement.classList.remove('is-dragging');
+                draggedElement = null;
+            }
+        }
+    }
+
+    // Mouse & Touch Fallback Events
+    window.addEventListener('mousemove', (e) => { 
+        pointer.x = e.clientX; pointer.y = e.clientY; 
+        if(e.buttons === 1) pointer.isPinching = true;
+    });
+    window.addEventListener('mousedown', () => pointer.isPinching = true);
+    window.addEventListener('mouseup', () => pointer.isPinching = false);
+    
+    window.addEventListener('touchmove', (e) => {
+        if(e.touches.length > 0) {
+            pointer.x = e.touches[0].clientX; pointer.y = e.touches[0].clientY;
+        }
+    });
+    window.addEventListener('touchstart', (e) => {
+        if(e.touches.length > 0) {
+            pointer.x = e.touches[0].clientX; pointer.y = e.touches[0].clientY;
+            pointer.isPinching = true;
+        }
+    });
+    window.addEventListener('touchend', () => pointer.isPinching = false);
+
+    // --- MediaPipe AR Camera Tracking ---
+    const videoElement = document.getElementById('webcam');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    let fpsFrames = 0;
+    let lastFpsTime = performance.now();
+    const fpsDisplay = document.getElementById('fps-val');
+
+    function onResults(results) {
+        fpsFrames++;
+        const now = performance.now();
+        if (now - lastFpsTime >= 1000) {
+            fpsDisplay.innerText = fpsFrames;
+            fpsFrames = 0;
+            lastFpsTime = now;
+        }
+
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+            
+            drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: 'rgba(52, 211, 153, 0.6)', lineWidth: 3});
+            drawLandmarks(canvasCtx, landmarks, {color: '#22d3ee', lineWidth: 1, radius: 2});
+
+            const indexTip = landmarks[8];
+            const thumbTip = landmarks[4];
+
+            const screenX = (1 - indexTip.x) * window.innerWidth;
+            const screenY = indexTip.y * window.innerHeight;
+            const thumbScreenX = (1 - thumbTip.x) * window.innerWidth;
+            const thumbScreenY = thumbTip.y * window.innerHeight;
+            
+            const pinchDist = getDistance(screenX, screenY, thumbScreenX, thumbScreenY);
+            
+            pointer.isPinching = pinchDist < 50;
+            pointer.x = (screenX + thumbScreenX) / 2;
+            pointer.y = (screenY + thumbScreenY) / 2;
+        }
+        canvasCtx.restore();
+    }
+
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+    hands.onResults(onResults);
+
+    async function drawLoop() {
+        if (videoElement.readyState === videoElement.HAVE_ENOUGH_DATA) {
+            if (canvasElement.width !== window.innerWidth || canvasElement.height !== window.innerHeight) {
+                canvasElement.width = window.innerWidth;
+                canvasElement.height = window.innerHeight;
+            }
+            await hands.send({image: videoElement});
+        }
+        handlePointerAction();
+        requestAnimationFrame(drawLoop);
+    }
+
+    // --- Levels Data & Game Manager ---
+    const levelsData = [
+        {
+            id: 1,
+            title: "ปัจจัยพื้นฐาน (Basic Needs)",
+            recap: "พืชต้องการ <b>น้ำ, แสงแดด, แก๊สคาร์บอนไดออกไซด์ และแร่ธาตุในดิน</b> เป็นปัจจัยพื้นฐานในการเจริญเติบโต หากได้รับครบถ้วน พืชจะเจริญเติบโตอย่างสมบูรณ์!",
+            timeLimit: null,
+            setup: setupLevel1
+        },
+        {
+            id: 2,
+            title: "วิเคราะห์อาการพืช (Plant Diagnostics)",
+            recap: "หลักฐานเชิงประจักษ์สังเกตได้จากภาพ!<br>• <b>ขาดน้ำ:</b> พืชสูญเสียแรงดันเต่ง ก้านตกและเหี่ยวเฉา<br>• <b>ขาดแสง:</b> ใบพืชจะซีดเหลืองเพราะสร้างอาหารไม่ได้<br>• <b>ขาดแร่ธาตุ:</b> พืชจะแคระแกร็นและโตช้า",
+            timeLimit: null,
+            setup: setupLevel2
+        },
+        {
+            id: 3,
+            title: "การสังเคราะห์ด้วยแสง (Photosynthesis Lab)",
+            recap: "กระบวนการสังเคราะห์ด้วยแสงเกิดขึ้นที่ <b>คลอโรพลาสต์</b> โดยใช้ <b>น้ำ + CO₂ + แสงแดด</b> ได้ผลผลิตเป็น <b>น้ำตาลกลูโคส (อาหารพืช)</b> และปล่อย <b>แก๊สออกซิเจน (O₂)</b> ออกมา!",
+            timeLimit: null,
+            setup: setupLevel3
+        },
+        {
+            id: 4,
+            title: "ระบบท่อลำเลียง (Xylem & Phloem)",
+            recap: "พืชมีท่อลำเลียงสำคัญ 2 ชนิด:<br>• <b>ไซเลม (Xylem):</b> ลำเลียงน้ำและแร่ธาตุจากรากขึ้นสู่ใบ<br>• <b>ฟลอยเอ็ม (Phloem):</b> ลำเลียงน้ำตาลและอาหารจากใบไปเลี้ยงส่วนต่างๆ ทั่วต้น",
+            timeLimit: null,
+            setup: setupLevel4
+        },
+        {
+            id: 5,
+            title: "ภารกิจหมอพืชฟื้นฟูฉุกเฉิน (Rescue Challenge)",
+            recap: "เมื่อพืชเริ่มแสดงอาการเหี่ยวเฉา การให้น้ำจะช่วยฟื้นฟูแรงดันเต่งภายในเซลล์ ทำให้ต้นพืชกลับมาตั้งตรงแข็งแรงได้อย่างรวดเร็ว!",
+            timeLimit: 30,
+            setup: setupLevel5
+        }
+    ];
+
+    function loadLevel(idx) {
+        if (idx >= levelsData.length) {
+            endGame();
+            return;
+        }
+        
+        currentLevelIdx = idx;
+        currentState = GAME_STATE.PLAYING;
+        const level = levelsData[idx];
+        
+        ui.levelDisplay.innerText = level.id;
+        ui.gameArea.innerHTML = '';
+        ui.gameArea.classList.remove('hidden');
+        ui.screenRecap.classList.add('hidden');
+        ui.screenRecap.style.opacity = '0';
+        draggables = [];
+        dropzones = [];
+        
+        if (timerInterval) clearInterval(timerInterval);
+        if (level.timeLimit) {
+            levelTimeLeft = level.timeLimit;
+            ui.timerContainer.classList.remove('hidden');
+            ui.timerDisplay.innerText = levelTimeLeft;
+            timerInterval = setInterval(() => {
+                levelTimeLeft--;
+                ui.timerDisplay.innerText = levelTimeLeft;
+                if (levelTimeLeft <= 0) {
+                    clearInterval(timerInterval);
+                    showMessage("หมดเวลา! พืชเหี่ยวเฉาแล้ว", "error");
+                    playSound('error');
+                    setTimeout(() => loadLevel(currentLevelIdx), 1800);
+                }
+            }, 1000);
+        } else {
+            ui.timerContainer.classList.add('hidden');
+        }
+
+        showMessage(`${level.title}`, "info");
+        level.setup();
+    }
+
+    function triggerLevelComplete() {
+        if (timerInterval) clearInterval(timerInterval);
+        playSound('win');
+        confetti({particleCount: 80, spread: 70, origin: { y: 0.6 }});
+        
+        const level = levelsData[currentLevelIdx];
+        
+        setTimeout(() => {
+            currentState = GAME_STATE.RECAP;
+            ui.gameArea.classList.add('hidden');
+            ui.recapTitle.innerText = `🎉 ผ่านด่านที่ ${level.id}: ${level.title}`;
+            ui.recapText.innerHTML = level.recap;
+            
+            ui.recapStars.innerHTML = '<i class="fas fa-star text-gold-400 drop-shadow"></i><i class="fas fa-star text-gold-400 drop-shadow"></i><i class="fas fa-star text-gold-400 drop-shadow"></i>';
+
+            ui.screenRecap.classList.remove('hidden');
+            setTimeout(() => ui.screenRecap.style.opacity = '1', 50);
+        }, 1200);
+    }
+
+    function nextLevelFromRecap() {
+        playSound('drop');
+        loadLevel(currentLevelIdx + 1);
+    }
+
+    function handleDropEvent(item, zone) {
+        const itemType = item.dataset.type;
+        const zoneAccept = zone.dataset.accept;
+        
+        if (itemType === zoneAccept || zoneAccept === 'any') {
+            item.dataset.locked = "true";
+            item.style.position = 'absolute';
+            item.style.left = '50%';
+            item.style.top = '50%';
+            item.style.transform = 'translate(-50%, -50%) scale(0.5)';
+            item.style.opacity = '0';
+            
+            zone.appendChild(item);
+            playSound('drop');
+            updateScore(100);
+
+            const customEvent = new CustomEvent('itemDropped', { detail: { itemType, zoneId: zone.id } });
+            document.dispatchEvent(customEvent);
+        } else {
+            item.style.position = 'relative';
+            item.style.left = '0';
+            item.style.top = '0';
+            playSound('error');
+            showMessage("ยังไม่ถูกต้อง ลองวิเคราะห์ดูใหม่นะ!", "error");
+        }
+    }
+
+    // --- Level 1: Basic Needs ---
+    function setupLevel1() {
+        let factorsGiven = { water: false, sun: false, co2: false, soil: false };
+        
+        ui.gameArea.innerHTML = `
+            <div class="flex flex-col items-center gap-6 w-full max-w-4xl px-4 z-30">
+                <div class="bg-black/60 px-6 py-2 rounded-2xl border border-emerald-500/30 text-center">
+                    <h3 class="text-base md:text-lg font-bold text-emerald-300">ลากปัจจัย 4 ประการไปให้ต้นพืชเพื่อทดลองให้ปัจจัย</h3>
+                </div>
+                
+                <div class="flex justify-center gap-4 md:gap-6 w-full flex-wrap">
+                    <div id="drag-water" class="draggable glass rounded-2xl p-3 flex flex-col items-center bg-blue-500/20 shadow-lg" data-type="water">
+                        <span class="text-3xl">💧</span><span class="text-xs font-bold mt-1">น้ำ</span>
+                    </div>
+                    <div id="drag-sun" class="draggable glass rounded-2xl p-3 flex flex-col items-center bg-yellow-500/20 shadow-lg" data-type="sun">
+                        <span class="text-3xl">☀️</span><span class="text-xs font-bold mt-1">แสงแดด</span>
+                    </div>
+                    <div id="drag-co2" class="draggable glass rounded-2xl p-3 flex flex-col items-center bg-cyan-500/20 shadow-lg" data-type="co2">
+                        <span class="text-3xl">💨</span><span class="text-xs font-bold mt-1">แก๊ส CO₂</span>
+                    </div>
+                    <div id="drag-soil" class="draggable glass rounded-2xl p-3 flex flex-col items-center bg-amber-800/30 shadow-lg" data-type="soil">
+                        <span class="text-3xl">🪴</span><span class="text-xs font-bold mt-1">แร่ธาตุ</span>
+                    </div>
+                </div>
+                
+                <div class="relative flex flex-col items-center mt-2">
+                    <div id="plant-visual-1" class="plant-base mb-[-15px] z-20">
+                        ${getCutePlantSVG('sprout', 'sad')}
+                    </div>
+                    <div id="pot-zone-1" class="target-zone glass rounded-2xl w-52 h-20 flex flex-col items-center justify-center border-emerald-400/50 relative overflow-hidden bg-emerald-950/40" data-accept="any">
+                        <span class="text-emerald-300 text-xs font-bold">กระถางทดลอง (ลากมาวางที่นี่)</span>
+                    </div>
+                </div>
+            </div>
+        `;
+        
+        draggables = Array.from(document.querySelectorAll('.draggable'));
+        dropzones = [document.getElementById('pot-zone-1')];
+        const plantVisual = document.getElementById('plant-visual-1');
+
+        const listener = (e) => {
+            factorsGiven[e.detail.itemType] = true;
+            playSound('success');
+            
+            const count = Object.values(factorsGiven).filter(Boolean).length;
+            if (count === 1) plantVisual.innerHTML = getCutePlantSVG('sprout', 'happy');
+            if (count === 2) plantVisual.innerHTML = getCutePlantSVG('growing', 'happy');
+            if (count === 3) plantVisual.innerHTML = getCutePlantSVG('growing', 'excited');
+            if (count === 4) {
+                plantVisual.classList.add('plant-healthy');
+                plantVisual.innerHTML = getCutePlantSVG('bloom', 'excited');
+                showMessage("ยอดเยี่ยม! ได้รับปัจจัยครบถ้วนแล้ว", "success");
+                document.removeEventListener('itemDropped', listener);
+                triggerLevelComplete();
+            }
+        };
+        document.addEventListener('itemDropped', listener);
+    }
+
+    // --- Level 2: Plant Diagnostics ---
+    function setupLevel2() {
+        let correctAnswers = 0;
+        ui.gameArea.innerHTML = `
+            <div class="flex flex-col items-center gap-4 w-full h-full justify-center px-2 z-30">
+                <div class="bg-black/60 px-5 py-2 rounded-2xl border border-emerald-500/30 text-center">
+                    <h3 class="text-base md:text-lg font-bold text-emerald-300">วิเคราะห์อาการพืชแล้วลากป้ายสาเหตุไปจับคู่ให้ถูกต้อง</h3>
+                </div>
+                
+                <div class="flex justify-around w-full max-w-4xl gap-2 md:gap-4">
+                    <div class="flex flex-col items-center">
+                        <div class="plant-base plant-wilted mb-[-10px] z-20">${getCutePlantSVG('sprout', 'wilted')}</div>
+                        <div class="w-28 h-9 bg-rose-950/80 rounded-xl border border-rose-500/40 flex items-center justify-center text-xs text-rose-300 font-bold">เหี่ยวเฉา</div>
+                        <div id="zone-nowater" class="target-zone glass w-28 h-12 rounded-xl mt-2 flex items-center justify-center text-xs text-center border-dashed border-2" data-accept="label-nowater">วางป้ายที่นี่</div>
+                    </div>
+                    
+                    <div class="flex flex-col items-center">
+                        <div class="plant-base plant-yellow mb-[-10px] z-20">${getCutePlantSVG('growing', 'sad')}</div>
+                        <div class="w-28 h-9 bg-yellow-950/80 rounded-xl border border-yellow-500/40 flex items-center justify-center text-xs text-yellow-300 font-bold">ใบเหลืองซีด</div>
+                        <div id="zone-nosun" class="target-zone glass w-28 h-12 rounded-xl mt-2 flex items-center justify-center text-xs text-center border-dashed border-2" data-accept="label-nosun">วางป้ายที่นี่</div>
+                    </div>
+
+                    <div class="flex flex-col items-center">
+                        <div class="plant-base plant-stunted mb-[-10px] z-20">${getCutePlantSVG('sprout', 'sad')}</div>
+                        <div class="w-28 h-9 bg-purple-950/80 rounded-xl border border-purple-500/40 flex items-center justify-center text-xs text-purple-300 font-bold">แคระแกร็น</div>
+                        <div id="zone-nosoil" class="target-zone glass w-28 h-12 rounded-xl mt-2 flex items-center justify-center text-xs text-center border-dashed border-2" data-accept="label-nosoil">วางป้ายที่นี่</div>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap justify-center gap-3 mt-3">
+                    <div id="label-nosun" class="draggable glass bg-slate-800/90 px-3 py-2 rounded-xl font-bold text-xs cursor-pointer border-l-4 border-yellow-500" data-type="label-nosun">ขาดแสงแดด</div>
+                    <div id="label-nosoil" class="draggable glass bg-slate-800/90 px-3 py-2 rounded-xl font-bold text-xs cursor-pointer border-l-4 border-purple-500" data-type="label-nosoil">ขาดแร่ธาตุ</div>
+                    <div id="label-nowater" class="draggable glass bg-slate-800/90 px-3 py-2 rounded-xl font-bold text-xs cursor-pointer border-l-4 border-blue-500" data-type="label-nowater">ขาดน้ำ</div>
+                </div>
+            </div>
+        `;
+        
+        draggables = Array.from(document.querySelectorAll('.draggable'));
+        dropzones = Array.from(document.querySelectorAll('.target-zone'));
+
+        const listener = () => {
+            correctAnswers++;
+            playSound('success');
+            if (correctAnswers >= 3) {
+                showMessage("วิเคราะห์หลักฐานได้ถูกต้องครบถ้วน!", "success");
+                document.removeEventListener('itemDropped', listener);
+                triggerLevelComplete();
+            }
+        };
+        document.addEventListener('itemDropped', listener);
+    }
+
+    // --- Level 3: Photosynthesis Lab ---
+    function setupLevel3() {
+        let placed = { h2o: false, co2: false, light: false };
+        ui.gameArea.innerHTML = `
+            <div class="flex flex-col items-center justify-center h-full gap-5 w-full max-w-4xl px-4 z-30">
+                <div class="bg-black/60 px-6 py-2 rounded-2xl border border-cyan-500/30 text-center">
+                    <h3 class="text-base md:text-lg font-bold text-cyan-300">ลากสารตั้งต้นและแสง เข้าสู่คลอโรพลาสต์ในใบพืช</h3>
+                </div>
+
+                <div class="flex justify-around w-full max-w-md">
+                    <div id="drag-h2o" class="draggable glass rounded-2xl p-3 flex flex-col items-center bg-blue-500/20" data-type="h2o">
+                        <span class="text-3xl">💧</span><span class="text-xs font-bold mt-1">น้ำ (H₂O)</span>
+                    </div>
+                    <div id="drag-co2-3" class="draggable glass rounded-2xl p-3 flex flex-col items-center bg-cyan-500/20" data-type="co2_3">
+                        <span class="text-3xl">💨</span><span class="text-xs font-bold mt-1">CO₂</span>
+                    </div>
+                    <div id="drag-light" class="draggable glass rounded-2xl p-3 flex flex-col items-center bg-yellow-500/20" data-type="light">
+                        <span class="text-3xl">☀️</span><span class="text-xs font-bold mt-1">แสงแดด</span>
+                    </div>
+                </div>
+
+                <div id="chloroplast-zone" class="target-zone glass w-72 h-44 rounded-full bg-emerald-950/80 border-2 border-emerald-400 flex flex-col items-center justify-center text-center p-4" data-accept="any">
+                    <div class="text-4xl mb-1">🍃</div>
+                    <div class="text-sm font-bold text-emerald-300">คลอโรพลาสต์ (Chloroplast)</div>
+                    <div id="eq-status" class="text-xs text-gray-300 mt-1">ต้องการ: H₂O + CO₂ + แสง</div>
+                </div>
+            </div>
+        `;
+
+        draggables = Array.from(document.querySelectorAll('.draggable'));
+        dropzones = [document.getElementById('chloroplast-zone')];
+
+        const listener = (e) => {
+            if (e.detail.itemType === 'h2o') placed.h2o = true;
+            if (e.detail.itemType === 'co2_3') placed.co2 = true;
+            if (e.detail.itemType === 'light') placed.light = true;
+
+            playSound('success');
+            document.getElementById('eq-status').innerText = `ได้รับแล้ว: ${placed.h2o ? 'H₂O ' : ''}${placed.co2 ? 'CO₂ ' : ''}${placed.light ? 'แสง' : ''}`;
+
+            if (placed.h2o && placed.co2 && placed.light) {
+                showMessage("สังเคราะห์ด้วยแสงสำเร็จ! ได้น้ำตาลและออกซิเจน", "success");
+                document.removeEventListener('itemDropped', listener);
+                triggerLevelComplete();
+            }
+        };
+        document.addEventListener('itemDropped', listener);
+    }
+
+    // --- Level 4: Vessel Transport ---
+    function setupLevel4() {
+        let wTrans = false, fTrans = false;
+        ui.gameArea.innerHTML = `
+            <div class="flex flex-col items-center justify-center h-full gap-4 w-full max-w-4xl px-4 z-30">
+                <div class="bg-black/60 px-6 py-2 rounded-2xl border border-emerald-500/30 text-center">
+                    <h3 class="text-base md:text-lg font-bold text-emerald-300">ทดสอบท่อลำเลียง ไซเลม (Xylem) และ ฟลอยเอ็ม (Phloem)</h3>
+                </div>
+
+                <div class="flex justify-between w-full max-w-xs">
+                    <div id="drag-water-trans" class="draggable glass p-3 rounded-2xl bg-blue-500/30 flex items-center gap-2" data-type="water_trans">
+                        <span class="text-2xl">💧</span><span class="text-xs font-bold">น้ำจากราก</span>
+                    </div>
+                    <div id="drag-food-trans" class="draggable glass p-3 rounded-2xl bg-amber-500/30 flex items-center gap-2" data-type="food_trans">
+                        <span class="text-2xl">🍬</span><span class="text-xs font-bold">อาหารจากใบ</span>
+                    </div>
+                </div>
+
+                <div class="relative w-64 h-72 glass rounded-3xl bg-emerald-950/80 border-2 border-emerald-500/50 flex flex-col justify-between items-center p-4">
+                    <div id="zone-leaves" class="target-zone glass w-full h-16 rounded-xl border-dashed border-2 flex flex-col items-center justify-center text-xs text-cyan-300 font-bold" data-accept="water_trans">
+                        🍃 ปลายทางไซเลม (ใบพืช)
+                    </div>
+                    <div id="zone-roots" class="target-zone glass w-full h-16 rounded-xl border-dashed border-2 flex flex-col items-center justify-center text-xs text-amber-300 font-bold" data-accept="food_trans">
+                        🪴 ปลายทางฟลอยเอ็ม (ราก/ต้น)
+                    </div>
+                </div>
+            </div>
+        `;
+
+        draggables = Array.from(document.querySelectorAll('.draggable'));
+        dropzones = Array.from(document.querySelectorAll('.target-zone'));
+
+        const listener = (e) => {
+            if (e.detail.itemType === 'water_trans') wTrans = true;
+            if (e.detail.itemType === 'food_trans') fTrans = true;
+            playSound('success');
+
+            if (wTrans && fTrans) {
+                document.removeEventListener('itemDropped', listener);
+                triggerLevelComplete();
+            }
+        };
+        document.addEventListener('itemDropped', listener);
+    }
+
+    // --- Level 5: Rescue Challenge ---
+    function setupLevel5() {
+        ui.gameArea.innerHTML = `
+            <div class="flex flex-col items-center justify-center h-full gap-5 w-full max-w-4xl z-30">
+                <div class="bg-rose-950/90 border border-rose-500 px-6 py-2 rounded-2xl animate-pulse text-center">
+                    <h3 class="text-base md:text-lg font-bold text-rose-300"><i class="fas fa-exclamation-triangle mr-2"></i>วิกฤต! ต้นกล้ากำลังเฉา เติมน้ำเพื่อฟื้นฟูแรงดันเต่ง</h3>
+                </div>
+                
+                <div class="relative flex flex-col items-center">
+                    <div id="rescue-plant" class="plant-base plant-wilted mb-[-10px] z-20">
+                        ${getCutePlantSVG('sprout', 'wilted')}
+                    </div>
+                    <div id="rescue-pot" class="target-zone glass rounded-2xl w-52 h-20 flex flex-col items-center justify-center bg-rose-950/50 border-rose-500 border-2" data-accept="water">
+                        <span class="text-xs text-rose-300 font-bold">อาการ: ก้านตก ใบเหี่ยว (เติมน้ำ)</span>
+                    </div>
+                </div>
+
+                <div class="flex justify-center gap-6 w-full mt-2">
+                    <div id="drag-water-r" class="draggable glass rounded-full w-20 h-20 flex items-center justify-center text-4xl bg-blue-500/30 border border-blue-400" data-type="water">💧</div>
+                </div>
+            </div>
+        `;
+        
+        draggables = Array.from(document.querySelectorAll('.draggable'));
+        dropzones = [document.getElementById('rescue-pot')];
+        const plant = document.getElementById('rescue-plant');
+
+        const listener = (e) => {
+            if (e.detail.itemType === 'water') {
+                clearInterval(timerInterval);
+                plant.classList.remove('plant-wilted');
+                plant.innerHTML = getCutePlantSVG('bloom', 'excited');
+                plant.classList.add('plant-healthy');
+                
+                playSound('win');
+                showMessage("ฟื้นฟูสำเร็จ! น้ำช่วยคืนแรงดันเต่งแก่ต้นกล้า", "success");
+                document.removeEventListener('itemDropped', listener);
+                triggerLevelComplete();
+            }
+        };
+        document.addEventListener('itemDropped', listener);
+    }
+
+    function endGame() {
+        currentState = GAME_STATE.VICTORY;
+        ui.hud.classList.add('hidden');
+        ui.gameArea.classList.add('hidden');
+        ui.screenRecap.classList.add('hidden');
+        
+        document.getElementById('final-score').innerText = score;
+        document.getElementById('final-combo').innerText = `x${maxCombo.toFixed(1)}`;
+        
+        const starsContainer = document.getElementById('stars-container');
+        starsContainer.innerHTML = '<i class="fas fa-star text-4xl text-gold-400 animate-bounce"></i><i class="fas fa-star text-4xl text-gold-400 animate-bounce"></i><i class="fas fa-star text-4xl text-gold-400 animate-bounce"></i>';
+        
+        ui.screenVictory.classList.remove('hidden');
+        setTimeout(() => ui.screenVictory.style.opacity = '1', 100);
+        playSound('win');
+    }
+
+    window.showHint = function() {
+        playSound('grab');
+        if (currentLevelIdx === 0) showMessage("ใบ้: ลากทั้ง 4 ปัจจัยไปวางในกระถางให้ครบถ้วน", "info");
+        else if (currentLevelIdx === 1) showMessage("ใบ้: ขาดน้ำ=เหี่ยว, ขาดแสง=ใบเหลือง, ขาดแร่ธาตุ=แคระแกร็น", "info");
+        else if (currentLevelIdx === 2) showMessage("ใบ้: สารตั้งต้นสังเคราะห์แสงคือ น้ำ + CO₂ + แสงแดด", "info");
+        else if (currentLevelIdx === 3) showMessage("ใบ้: ไซเลมส่งน้ำขึ้นใบ, ฟลอยเอ็มส่งอาหารลงราก", "info");
+        else if (currentLevelIdx === 4) showMessage("ใบ้: ต้นกล้าเหี่ยวเฉาเกิดจากการขาดน้ำ!", "info");
+    }
+
+    async function initGame() {
+        ui.camStatus.innerText = "กำลังขอสิทธิ์เปิดกล้องและเริ่มระบบจับมือ AR...";
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
+            videoElement.srcObject = stream;
+            videoElement.onloadedmetadata = () => {
+                ui.camStatus.innerText = "กล้องและระบบ AR พร้อมใช้งานแล้ว! ✅";
+            };
+            drawLoop();
+        } catch (error) {
+            console.error(error);
+            ui.camStatus.innerText = "⚠️ ใช้ระบบสัมผัสหน้าจอ/เมาส์แทนกล้องได้ทันที!";
+            drawLoop();
+        }
+    }
+
+    ui.btnStart.addEventListener('click', () => {
+        getAudioContext();
+        playSound('success');
+        startBGM();
+        
+        ui.screenStart.style.opacity = '0';
+        setTimeout(() => {
+            ui.screenStart.classList.add('hidden');
+            ui.hud.classList.remove('hidden');
+            loadLevel(0);
+        }, 400);
+    });
+
+    window.onload = initGame;
+</script>
+</body>
+</html>
